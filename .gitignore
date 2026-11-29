@@ -10,9 +10,13 @@ dataset/
 # Trained models (hosted via GitHub Releases instead)
 models/
 
-# Python cache
+# Python cache & packaging
 __pycache__/
 *.pyc
+.pytest_cache/
+build/
+*.egg-info/
+*.tmp
 
 # Jupyter
 .ipynb_checkpoints/

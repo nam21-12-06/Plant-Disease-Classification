@@ -1,171 +1,149 @@
-"""
-gradcam_batch_compare.py
-Run Grad-CAM on all test images for both models and save a comparison grid.
+"""Batch Grad-CAM comparison across all trained models on data/test_images/."""
 
-Usage:
-    python src/gradcam_batch_compare.py
-"""
+from __future__ import annotations
 
-import sys
 from pathlib import Path
 
-sys.path.append(str(Path(__file__).parent))
-
-import numpy as np
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import tensorflow as tf
 from PIL import Image
+import torch
+from tqdm import tqdm
 
-from config import MODEL_PATHS
-from gradcam import prepare_image, generate_gradcam, overlay_heatmap
-
-
-# ─────────────────────────────────────────────
-# Config
-# ─────────────────────────────────────────────
-
-TEST_IMAGES_DIR = "data/test_images"
-OUTPUT_DIR = "figures/gradcam_comparison"
-
-# ─────────────────────────────────────────────
-# Load models once
-# ─────────────────────────────────────────────
-
-def load_models() -> dict:
-    print("Loading models...")
-    models = {
-        "baseline" : tf.keras.models.load_model(MODEL_PATHS["baseline"]),
-        "mobilenet": tf.keras.models.load_model(MODEL_PATHS["mobilenet"]),
-    }
-    print("Models loaded.\n")
-    return models
+from src.config import (
+    CLASS_NAMES,
+    FIGURES_DIR,
+    MODEL_SPECS,
+    TEST_IMAGES_DIR,
+    infer_test_image_label,
+)
+from src.data import IMAGE_EXTENSIONS
+from src.gradcam import generate_gradcam, overlay_heatmap, prepare_image
+from src.models import load_model_from_checkpoint
 
 
-# ─────────────────────────────────────────────
-# Process a single image: original + both Grad-CAMs
-# ─────────────────────────────────────────────
+def load_available_models(device: torch.device) -> dict[str, tuple]:
+    """Load every model checkpoint present in models/."""
+    loaded = {}
+    for key, spec in MODEL_SPECS.items():
+        if spec.checkpoint_path.exists():
+            model = load_model_from_checkpoint(key, device=device)
+            loaded[key] = (spec, model)
+        else:
+            print(f"Skipping '{key}': checkpoint not found at {spec.checkpoint_path}")
+    if not loaded:
+        raise FileNotFoundError("No trained checkpoints found in models/.")
+    return loaded
 
-def process_image(image_path: Path, models: dict) -> dict:
-    image = Image.open(image_path)
-    img_array, original_rgb = prepare_image(image)
 
-    result = {"filename": image_path.name, "original": original_rgb}
-
-    for model_type in ["baseline", "mobilenet"]:
-        try:
-            heatmap, pred_idx, conf = generate_gradcam(
-                models[model_type], img_array, model_type=model_type
-            )
-            overlay = overlay_heatmap(original_rgb, heatmap)
-            result[model_type] = {
-                "overlay"   : overlay,
-                "pred_idx"  : pred_idx,
+def process_image(image_path: Path, loaded_models: dict[str, tuple]) -> dict:
+    """Compute Grad-CAM overlays and predictions for a single test image."""
+    true_label = infer_test_image_label(image_path.name)
+    with Image.open(image_path) as img:
+        rgb_copy = img.convert("RGB")
+        result: dict = {
+            "filename": image_path.name,
+            "true_label": true_label,
+            "original": None,
+            "models": {},
+        }
+        for key, (spec, model) in loaded_models.items():
+            tensor, original_rgb = prepare_image(rgb_copy, spec)
+            if result["original"] is None:
+                result["original"] = original_rgb
+            heatmap, pred_idx, conf = generate_gradcam(model, tensor)
+            pred_label = CLASS_NAMES[pred_idx]
+            result["models"][key] = {
+                "display_name": spec.display_name,
+                "overlay": overlay_heatmap(original_rgb, heatmap),
+                "pred_label": pred_label,
+                "correct": pred_label == true_label,
                 "confidence": conf,
             }
-        except Exception as e:
-            print(f"  [!] Grad-CAM failed for {model_type} on {image_path.name}: {e}")
-            result[model_type] = None
-
     return result
 
 
-# ─────────────────────────────────────────────
-# Save individual 3-panel comparison (original | baseline | mobilenet)
-# ─────────────────────────────────────────────
-
 def save_single_comparison(result: dict, output_dir: Path) -> None:
-    fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+    """Save a multi-panel comparison figure for one test image."""
+    model_items = list(result["models"].items())
+    ncols = 1 + len(model_items)
+    fig, axes = plt.subplots(1, ncols, figsize=(4.5 * ncols, 4.8))
 
     axes[0].imshow(result["original"])
-    axes[0].set_title("Original")
+    axes[0].set_title(f"Original\nTrue: {result['true_label']}", fontsize=8)
     axes[0].axis("off")
 
-    for ax, model_type, label in zip(axes[1:], ["baseline", "mobilenet"], ["Baseline CNN", "MobileNetV2"]):
-        r = result[model_type]
-        if r is not None:
-            ax.imshow(r["overlay"])
-            ax.set_title(f"{label}\nconf: {r['confidence']*100:.1f}%")
-        else:
-            ax.text(0.5, 0.5, "Failed", ha="center", va="center")
-            ax.set_title(label)
+    for ax, (_key, info) in zip(axes[1:], model_items):
+        status = "OK" if info["correct"] else "MISS"
+        ax.imshow(info["overlay"])
+        ax.set_title(
+            f"{info['display_name']} [{status}]\n"
+            f"{info['pred_label']} ({info['confidence'] * 100:.1f}%)",
+            fontsize=8,
+        )
         ax.axis("off")
 
     plt.tight_layout()
     out_path = output_dir / f"compare_{Path(result['filename']).stem}.png"
     plt.savefig(out_path, dpi=120, bbox_inches="tight")
-    plt.close()
+    plt.close(fig)
 
 
-# ─────────────────────────────────────────────
-# Save big grid: all images, 3 columns (original | baseline | mobilenet)
-# ─────────────────────────────────────────────
+def save_full_grid(results: list[dict], output_dir: Path) -> None:
+    """Save a combined grid covering all test images and loaded models."""
+    model_keys = list(results[0]["models"].keys())
+    nrows = len(results)
+    ncols = 1 + len(model_keys)
 
-def save_grid(results: list, output_dir: Path) -> None:
-    n = len(results)
-    fig, axes = plt.subplots(n, 3, figsize=(9, 3 * n))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(3.2 * ncols, 3.0 * nrows))
+    if nrows == 1:
+        axes = axes.reshape(1, ncols)
 
-    if n == 1:
-        axes = axes.reshape(1, 3)
-
-    for row, result in enumerate(results):
-        axes[row, 0].imshow(result["original"])
-        axes[row, 0].set_ylabel(result["filename"], fontsize=8, rotation=0, ha="right", va="center")
+    for row, res in enumerate(results):
+        axes[row, 0].imshow(res["original"])
+        axes[row, 0].set_ylabel(res["filename"], fontsize=7, rotation=0, ha="right", va="center")
         axes[row, 0].set_xticks([])
         axes[row, 0].set_yticks([])
 
-        for col, model_type in enumerate(["baseline", "mobilenet"], start=1):
-            r = result[model_type]
-            if r is not None:
-                axes[row, col].imshow(r["overlay"])
-            axes[row, col].axis("off")
-
         if row == 0:
             axes[row, 0].set_title("Original", fontsize=10)
-            axes[row, 1].set_title("Baseline CNN", fontsize=10)
-            axes[row, 2].set_title("MobileNetV2", fontsize=10)
+
+        for col, key in enumerate(model_keys, start=1):
+            info = res["models"][key]
+            axes[row, col].imshow(info["overlay"])
+            axes[row, col].axis("off")
+            if row == 0:
+                axes[row, col].set_title(info["display_name"], fontsize=10)
 
     plt.tight_layout()
     out_path = output_dir / "gradcam_full_grid.png"
     plt.savefig(out_path, dpi=100, bbox_inches="tight")
-    plt.close()
+    plt.close(fig)
     print(f"Saved full grid: {out_path}")
 
 
-# ─────────────────────────────────────────────
-# Main
-# ─────────────────────────────────────────────
-
-def main():
-    test_dir = Path(TEST_IMAGES_DIR)
-    output_dir = Path(OUTPUT_DIR)
+def main() -> None:
+    output_dir = FIGURES_DIR / "gradcam_comparison"
     output_dir.mkdir(parents=True, exist_ok=True)
 
     image_paths = sorted(
-        list(test_dir.glob("*.jpg")) +
-        list(test_dir.glob("*.jpeg")) +
-        list(test_dir.glob("*.JPG")) +
-        list(test_dir.glob("*.png"))
+        p for p in TEST_IMAGES_DIR.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS
     )
-
     if not image_paths:
-        print(f"No images found in {test_dir}")
-        return
+        raise FileNotFoundError(f"No test images found in {TEST_IMAGES_DIR}")
 
-    print(f"Found {len(image_paths)} images.\n")
-
-    models = load_models()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    loaded_models = load_available_models(device)
 
     results = []
-    for i, image_path in enumerate(image_paths, 1):
-        print(f"[{i}/{len(image_paths)}] Processing {image_path.name}...")
-        result = process_image(image_path, models)
-        results.append(result)
-        save_single_comparison(result, output_dir)
+    for image_path in tqdm(image_paths, desc="Grad-CAM batch", dynamic_ncols=True):
+        res = process_image(image_path, loaded_models)
+        results.append(res)
+        save_single_comparison(res, output_dir)
 
-    print("\nGenerating full grid...")
-    save_grid(results, output_dir)
-
-    print(f"\nDone. {len(results)} comparisons saved to {output_dir}/")
+    save_full_grid(results, output_dir)
+    print(f"Done. Saved {len(results)} comparisons to {output_dir}")
 
 
 if __name__ == "__main__":

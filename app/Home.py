@@ -1,131 +1,131 @@
-import sys
+"""Streamlit landing page for the Plant Disease Classifier."""
+
+from __future__ import annotations
+
+import html
 from pathlib import Path
+import sys
 
-sys.path.append(str(Path(__file__).parent))
+APP_DIR = Path(__file__).resolve().parent
+ROOT_DIR = APP_DIR.parent
+for p in (str(ROOT_DIR), str(APP_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
 
-import streamlit as st
-from styles import inject_css, field_label, stat_block, field_divider
+import streamlit as st  # noqa: E402
+
+from predictor import load_metrics_summary  # noqa: E402
+from src.config import MODEL_SPECS  # noqa: E402
+from styles import field_divider, field_label, inject_css, stat_block  # noqa: E402
 
 
 st.set_page_config(
     page_title="Plant Disease Classifier",
-    page_icon="🌿",
     layout="wide",
 )
 
 inject_css()
+metrics_map = load_metrics_summary()
 
-# ─────────────────────────────────────────────
 # Hero
-# ─────────────────────────────────────────────
+field_label("COMPUTER VISION | PYTORCH")
 
-field_label("FIELD JOURNAL · COMPUTER VISION")
-
-st.markdown(
+st.html(
     """
-    <h1 style="font-size:3.2rem; line-height:1.1; border-bottom:none; margin-bottom:0.4rem;">
+    <h1 style="font-size:3.0rem; line-height:1.12; border-bottom:none; margin-bottom:0.4rem;">
         Reading the leaf<br>before the harvest fails
     </h1>
-    """,
-    unsafe_allow_html=True,
-)
-
-st.markdown(
-    """
-    <p style="font-size:1.1rem; color:#2D3A2E; max-width:640px; opacity:0.85; margin-top:0.6rem;">
-    A deep learning system trained to recognize 38 plant disease conditions
-    from a single leaf photograph — built to compare a lightweight custom CNN
-    against ImageNet-pretrained transfer learning, with Grad-CAM transparency
-    into what each model actually looks at.
+    <p style="font-size:1.06rem; color:#2D3A2E; max-width:680px; opacity:0.85; margin-top:0.5rem;">
+        A PyTorch deep learning system trained to recognize 38 plant disease conditions
+        from a single leaf photograph, comparing a lightweight custom CNN against
+        MobileNetV2 and EfficientNetV2-S transfer learning with Grad-CAM visual explanations.
     </p>
-    """,
-    unsafe_allow_html=True,
+    """
 )
 
 col_cta, _ = st.columns([1, 3])
 with col_cta:
-    if st.button("Try the demo →", use_container_width=True):
+    if st.button("Open Interactive Demo", width="stretch"):
         st.switch_page("pages/2_Demo.py")
 
 field_divider()
 
-# ─────────────────────────────────────────────
 # Key stats row
-# ─────────────────────────────────────────────
-
 field_label("AT A GLANCE")
+
+best_val_acc = "--"
+if metrics_map:
+    top_val = max(m["val_accuracy"] for m in metrics_map.values())
+    best_val_acc = f"{top_val * 100:.2f}%"
 
 c1, c2, c3, c4 = st.columns(4)
 with c1:
-    st.markdown(stat_block("38", "Disease classes"), unsafe_allow_html=True)
+    st.html(stat_block("38", "Disease classes"))
 with c2:
-    st.markdown(stat_block("70,295", "Training images"), unsafe_allow_html=True)
+    st.html(stat_block("87,867", "Total dataset images"))
 with c3:
-    st.markdown(stat_block("99.78%", "Best val. accuracy"), unsafe_allow_html=True)
+    st.html(stat_block(best_val_acc, "Best val accuracy"))
 with c4:
-    st.markdown(stat_block("2", "Models compared"), unsafe_allow_html=True)
+    st.html(stat_block(str(len(MODEL_SPECS)), "Models compared"))
 
 field_divider()
 
-# ─────────────────────────────────────────────
-# Two model cards
-# ─────────────────────────────────────────────
+# Model cards
+field_label("THE THREE APPROACHES")
+st.markdown("### Custom CNN vs. ImageNet Transfer Learning")
 
-field_label("THE TWO APPROACHES")
-st.markdown("### Lightweight vs. pretrained")
+descriptions = {
+    "baseline": (
+        "healthy",
+        "4-block convolutional network trained from scratch with BatchNorm, ReLU, "
+        "and Global Average Pooling. Fast inference and compact parameter footprint.",
+    ),
+    "mobilenet": (
+        "",
+        "Depthwise-separable transfer learning initialized from ImageNet weights "
+        "and fine-tuned in two phases with standard ImageNet normalization.",
+    ),
+    "efficientnet": (
+        "",
+        "Modern fused-MBConv architecture pretrained on ImageNet and fine-tuned "
+        "to capture fine-grained lesion textures across visually similar diseases.",
+    ),
+}
 
-col_a, col_b = st.columns(2)
+cols = st.columns(len(MODEL_SPECS))
+for col, (key, spec) in zip(cols, MODEL_SPECS.items()):
+    card_variant, desc = descriptions[key]
+    m = metrics_map.get(key)
+    if m:
+        subtitle = (
+            f"{m['params']:,} params | val acc {m['val_accuracy']*100:.2f}% | "
+            f"test acc {m['test_accuracy']*100:.2f}%"
+        )
+    else:
+        subtitle = "Pending evaluation"
 
-with col_a:
-    st.markdown(
-        """
-        <div class="field-card healthy">
-            <h3 style="margin-top:0;">Baseline CNN</h3>
-            <p style="font-family:'JetBrains Mono', monospace; font-size:0.8rem; opacity:0.7; margin-bottom:0.8rem;">
-                466,918 params · trained from scratch
-            </p>
-            <p style="margin-bottom:0;">
-                A compact four-block convolutional network, designed and trained
-                entirely on this dataset with no external pretraining. Reached
-                99.78% validation accuracy — fewer parameters, faster inference.
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-with col_b:
-    st.markdown(
-        """
-        <div class="field-card">
-            <h3 style="margin-top:0;">MobileNetV2</h3>
-            <p style="font-family:'JetBrains Mono', monospace; font-size:0.8rem; opacity:0.7; margin-bottom:0.8rem;">
-                2,596,710 params · ImageNet pretrained
-            </p>
-            <p style="margin-bottom:0;">
-                Fine-tuned in two phases atop ImageNet weights. Slightly lower
-                validation accuracy (99.60%), but Grad-CAM shows it attends more
-                consistently to actual disease lesions rather than background.
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    with col:
+        st.html(
+            f"""
+            <div class="field-card {card_variant}">
+                <h3 style="margin-top:0;">{html.escape(spec.display_name)}</h3>
+                <p style="font-family:var(--font-mono); font-size:0.78rem;
+                          opacity:0.78; margin-bottom:0.8rem;">
+                    {html.escape(subtitle)}
+                </p>
+                <p style="margin-bottom:0;">{html.escape(desc)}</p>
+            </div>
+            """
+        )
 
 field_divider()
 
-# ─────────────────────────────────────────────
-# Footer nav hint
-# ─────────────────────────────────────────────
-
-st.markdown(
+st.html(
     """
-    <p style="opacity:0.6; font-size:0.85rem;">
-    Use the sidebar to explore the dataset and methodology in
-    <strong>About</strong>, or jump straight into the
-    <strong>Demo</strong> to upload a leaf and see predictions with
-    Grad-CAM visual explanations.
+    <p style="opacity:0.68; font-size:0.85rem;">
+    Use the sidebar to read the dataset and methodology details in
+    <strong>About</strong>, or switch to <strong>Demo</strong> to classify leaf images
+    and inspect Grad-CAM heatmaps.
     </p>
-    """,
-    unsafe_allow_html=True,
+    """
 )
