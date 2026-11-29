@@ -1,0 +1,20 @@
+{
+    "model_key": "efficientnet",
+    "model_name": "EfficientNetV2-S",
+    "params": 20515446,
+    "split_mode": "grouped",
+    "train_images": 70270,
+    "val_images": 17597,
+    "best_epoch": 17,
+    "train_accuracy": 0.9993593394077449,
+    "train_loss": 0.0024642065659606647,
+    "val_accuracy": 0.9975564016593738,
+    "val_loss": 0.0124576814257167,
+    "precision_macro": 0.9975209030927061,
+    "recall_macro": 0.9975424388880234,
+    "f1_macro": 0.997525437563584,
+    "test_accuracy": 0.9696969696969697,
+    "test_loss": 0.03002002744963675,
+    "test_correct": 32,
+    "test_total": 33
+}

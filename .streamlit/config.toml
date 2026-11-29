@@ -5,3 +5,7 @@ backgroundColor = "#F5F1E8"
 secondaryBackgroundColor = "#EDE6D6"
 textColor = "#2D3A2E"
 font = "sans serif"
+
+[server]
+fileWatcherType = "none"
+folderWatchBlacklist = [".venv", "data", "models", "figures", "reports"]
